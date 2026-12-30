@@ -6,6 +6,32 @@ cmake_minimum_required(VERSION 3.14)
 
 set(FIREBASE_SDK_VERSION "14.3.0")
 
+# Optional disk-saving extract. Off by default so existing builds keep the full
+# SDK (all architectures, runtimes, Debug and Release). CI machines with a small
+# disk can opt in:
+#   -DFIREBASE_CPP_SDK_SELECTIVE_EXTRACT=ON
+# Selective extract keeps the current architecture and MSVC runtime, and keeps
+# both Debug and Release unless FIREBASE_CPP_SDK_EXTRACT_CONFIGS is set. Profile
+# uses the Release libraries. If a later build needs a configuration that was
+# not extracted, the missing libraries are taken from the cached zip.
+if(NOT MSVC_RUNTIME_MODE)
+  set(MSVC_RUNTIME_MODE MD)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/firebase_cpp_sdk.cmake")
+firebase_cpp_sdk_read_env_or_var(FIREBASE_CPP_SDK_SELECTIVE_EXTRACT _firebase_selective_default)
+if(_firebase_selective_default STREQUAL "")
+  set(_firebase_selective_default OFF)
+endif()
+option(FIREBASE_CPP_SDK_SELECTIVE_EXTRACT
+  "Extract only the Firebase C++ SDK libraries needed for this Windows build"
+  ${_firebase_selective_default})
+set(FIREBASE_CPP_SDK_EXTRACT_ARCH "" CACHE STRING
+  "Architecture to extract when FIREBASE_CPP_SDK_SELECTIVE_EXTRACT is ON (x86 or x64)")
+set(FIREBASE_CPP_SDK_EXTRACT_RUNTIME "" CACHE STRING
+  "MSVC runtime to extract when FIREBASE_CPP_SDK_SELECTIVE_EXTRACT is ON (MD or MT)")
+set(FIREBASE_CPP_SDK_EXTRACT_CONFIGS "" CACHE STRING
+  "Configurations to extract when FIREBASE_CPP_SDK_SELECTIVE_EXTRACT is ON. Empty keeps Debug and Release")
+
 if (EXISTS $ENV{FIREBASE_CPP_SDK_DIR}/include/firebase/version.h)
     file(READ "$ENV{FIREBASE_CPP_SDK_DIR}/include/firebase/version.h" existing_version)
 
@@ -31,39 +57,8 @@ else()
     # Download and extract under temporary names and rename only once each step
     # has finished, so a build that is interrupted or fails half way does not
     # leave a partial zip or a partial SDK that later builds take as the cache.
-    if(NOT EXISTS ${firebase_sdk_filename})
-        file(DOWNLOAD ${firebase_sdk_url} "${firebase_sdk_filename}.part"
-             SHOW_PROGRESS
-             STATUS download_status
-             LOG download_log)
-        list(GET download_status 0 status_code)
-        if(NOT status_code EQUAL 0)
-            file(REMOVE "${firebase_sdk_filename}.part")
-            message(FATAL_ERROR "Download failed: ${download_log}")
-        endif()
-        file(RENAME "${firebase_sdk_filename}.part" "${firebase_sdk_filename}")
-    else()
-        message(STATUS "Using cached Firebase SDK zip file")
-    endif()
-
-    if(NOT EXISTS ${extracted_path})
-        file(REMOVE_RECURSE "${extracted_path}.part")
-        file(MAKE_DIRECTORY "${extracted_path}.part")
-        file(ARCHIVE_EXTRACT INPUT ${firebase_sdk_filename}
-             DESTINATION "${extracted_path}.part")
-        # A truncated zip does not stop file(ARCHIVE_EXTRACT), so check the
-        # extracted SDK before keeping it. If it is incomplete, remove the zip
-        # too, so the next build downloads it again.
-        if(NOT EXISTS "${extracted_path}.part/firebase_cpp_sdk_windows/CMakeLists.txt"
-           OR NOT EXISTS "${extracted_path}.part/firebase_cpp_sdk_windows/libs/windows/VS2019/MD/x64/Release/firebase_app.lib")
-            file(REMOVE "${firebase_sdk_filename}")
-            file(REMOVE_RECURSE "${extracted_path}.part")
-            message(FATAL_ERROR "Firebase C++ SDK archive is incomplete. Run the build again to download it again.")
-        endif()
-        file(RENAME "${extracted_path}.part" "${extracted_path}")
-    else()
-        message(STATUS "Using cached extracted Firebase SDK")
-    endif()
+    firebase_cpp_sdk_download("${firebase_sdk_url}" "${firebase_sdk_filename}")
+    firebase_cpp_sdk_ensure_extracted("${firebase_sdk_filename}" "${extracted_path}")
     set(FIREBASE_CPP_SDK_DIR "${extracted_path}/firebase_cpp_sdk_windows")
 endif()
 
@@ -130,10 +125,6 @@ target_compile_definitions(${PLUGIN_NAME} PRIVATE -DINTERNAL_EXPERIMENTAL=1)
 
 # Source include directories and library dependencies. Add any plugin-specific
 # dependencies here.
-if(NOT MSVC_RUNTIME_MODE)
-  set(MSVC_RUNTIME_MODE MD)
-endif()
-
 add_subdirectory(${FIREBASE_CPP_SDK_DIR} bin/ EXCLUDE_FROM_ALL)
 target_include_directories(${PLUGIN_NAME} INTERFACE
   "${FIREBASE_CPP_SDK_DIR}/include")
